@@ -22,7 +22,7 @@ namespace Garnet.server
         /// Returns OK + stub bytes for RI keys, WRONGTYPE for non-RI keys.
         /// Mirrors <see cref="VectorManager.GetNamespacesForKeys"/> pattern.
         /// </summary>
-        public unsafe Dictionary<byte[], byte[]> GetRangeIndexKeysForMigration(StoreWrapper storeWrapper, IEnumerable<byte[]> keys)
+        internal unsafe Dictionary<byte[], byte[]> GetRangeIndexKeysForMigration(StoreWrapper storeWrapper, IEnumerable<byte[]> keys)
         {
             var rangeIndexKeys = new Dictionary<byte[], byte[]>(ByteArrayComparer.Instance);
 
@@ -62,7 +62,7 @@ namespace Garnet.server
         /// <summary>
         /// Default chunk size for streaming BfTree snapshot data during migration.
         /// </summary>
-        public const int DefaultMigrationChunkSize = 256 * 1024;
+        internal const int DefaultMigrationChunkSize = 256 * 1024;
 
         /// <summary>
         /// Source side: create a migration reader that snapshots the BfTree under an exclusive lock
@@ -72,7 +72,7 @@ namespace Garnet.server
         /// <param name="keyBytes">The key bytes of the RangeIndex to serialize.</param>
         /// <param name="stubBytes">The stub bytes for the RangeIndex.</param>
         /// <param name="chunkSize">The chunk size for streaming. Defaults to <see cref="DefaultMigrationChunkSize"/>.</param>
-        public RangeIndexMigrationReader SnapshotRangeIndexAndCreateReader(LocalServerSession localServerSession, ReadOnlySpan<byte> keyBytes, ReadOnlySpan<byte> stubBytes, int chunkSize = DefaultMigrationChunkSize)
+        internal RangeIndexMigrationReader SnapshotRangeIndexAndCreateReader(LocalServerSession localServerSession, ReadOnlySpan<byte> keyBytes, ReadOnlySpan<byte> stubBytes, int chunkSize = DefaultMigrationChunkSize)
         {
             if (!SnapshotForMigration(localServerSession.storageSession, keyBytes, out var snapshotPath, out var totalBytes))
                 throw new InvalidOperationException("Failed to snapshot BfTree for migration");
@@ -86,7 +86,7 @@ namespace Garnet.server
         /// Derive a temporary file path for an in-progress inbound migration.
         /// Format: {dataDir}/rangeindex/.migration-tmp/{guid}.bftree
         /// </summary>
-        public string DeriveTempMigrationPath()
+        internal string DeriveTempMigrationPath()
         {
             var tmpDir = Path.Combine(dataDir ?? string.Empty, "rangeindex", ".migration-tmp");
             Directory.CreateDirectory(tmpDir);

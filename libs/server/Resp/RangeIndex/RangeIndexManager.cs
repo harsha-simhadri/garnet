@@ -57,7 +57,7 @@ namespace Garnet.server
         private readonly ILogger logger;
 
         /// <summary>Logger for migration diagnostics.</summary>
-        public ILogger Logger => logger;
+        internal ILogger Logger => logger;
 
         /// <summary>
         /// Base directory for deterministic BfTree data file paths.
@@ -229,7 +229,7 @@ namespace Garnet.server
         /// <param name="bfTree">The BfTree instance to register.</param>
         /// <param name="keyHash">Hash of the Garnet key, used for lock striping.</param>
         /// <param name="keyBytes">Raw key bytes, used to derive the snapshot directory name.</param>
-        public void RegisterIndex(BfTreeService bfTree, long keyHash, ReadOnlySpan<byte> keyBytes)
+        internal void RegisterIndex(BfTreeService bfTree, long keyHash, ReadOnlySpan<byte> keyBytes)
         {
             var keyDir = Path.Combine(dataDir ?? string.Empty, "rangeindex", HashKeyToDirectoryName(keyBytes));
             liveIndexes[bfTree.NativePtr] = new TreeEntry(bfTree, keyHash, keyDir);
