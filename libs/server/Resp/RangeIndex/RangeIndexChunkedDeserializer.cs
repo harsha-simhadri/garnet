@@ -40,6 +40,7 @@ namespace Garnet.server
             ReceivingKeyData,
             WaitingForFileHeader,
             ReceivingFileData,
+            WaitingForTrailer,
             Complete,
             Error,
             Disposed,
@@ -164,13 +165,24 @@ namespace Garnet.server
                     if (fileBytesRemaining > 0)
                         WriteFileBytes(ref data);
 
-                    if (fileBytesRemaining == 0 && data.Length > 0)
+                    if (fileBytesRemaining == 0)
                     {
                         CloseStream();
-                        return ParseTrailer(data);
+                        state = State.WaitingForTrailer;
+
+                        if (data.Length == 0)
+                            return true;
+
+                        goto case State.WaitingForTrailer;
                     }
 
                     return true;
+
+                case State.WaitingForTrailer:
+                    if (data.Length == 0)
+                        return true;
+
+                    return ParseTrailer(data);
 
                 default:
                     return false;
