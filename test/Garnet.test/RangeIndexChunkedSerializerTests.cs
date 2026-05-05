@@ -122,7 +122,7 @@ namespace Garnet.test
 
             // Round-trip through deserializer
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsTrue(deserializer.ProcessChunk(payload));
             ClassicAssert.IsTrue(deserializer.IsComplete);
@@ -150,7 +150,7 @@ namespace Garnet.test
             var serializer = new RangeIndexChunkedSerializer(key, stub, fileSize);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             var chunkCount = 0;
             while (!serializer.IsComplete)
@@ -193,7 +193,7 @@ namespace Garnet.test
             ClassicAssert.AreEqual(0, fileSizeFromPayload);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsTrue(deserializer.ProcessChunk(payload));
             ClassicAssert.IsTrue(deserializer.IsComplete);
@@ -228,7 +228,7 @@ namespace Garnet.test
             payload[fileDataOffset + 10] ^= 0xFF;
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
             ClassicAssert.IsTrue(deserializer.HasError);
@@ -247,7 +247,7 @@ namespace Garnet.test
             BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(sizeof(int)), -1);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
             ClassicAssert.IsTrue(deserializer.HasError);
@@ -262,7 +262,7 @@ namespace Garnet.test
             var payload = new byte[2]; // Less than sizeof(int)
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
             ClassicAssert.IsTrue(deserializer.HasError);
@@ -280,7 +280,7 @@ namespace Garnet.test
             BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(sizeof(int)), -1);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
             ClassicAssert.IsTrue(deserializer.HasError);
@@ -308,7 +308,7 @@ namespace Garnet.test
             var serializer = new RangeIndexChunkedSerializer(key, stub, fileData.Length);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             while (!serializer.IsComplete)
             {
@@ -344,7 +344,7 @@ namespace Garnet.test
             var serializer = new RangeIndexChunkedSerializer(key, stub, 100);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             while (!serializer.IsComplete)
             {
@@ -363,7 +363,7 @@ namespace Garnet.test
         public void DisposeCleansTempFile()
         {
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            var deserializer = new RangeIndexChunkedDeserializer(manager);
+            var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             // Feed key header + key + file header with fileCount > 0 to create the file stream
             var key = Encoding.UTF8.GetBytes("tmp");
@@ -435,7 +435,7 @@ namespace Garnet.test
             badStub.CopyTo(payload.AsSpan(offset));
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
             ClassicAssert.IsTrue(deserializer.HasError);
@@ -463,7 +463,7 @@ namespace Garnet.test
             var serializer = new RangeIndexChunkedSerializer(key, stub, fileData.Length);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             var chunkCount = 0;
             while (!serializer.IsComplete)
@@ -551,7 +551,7 @@ namespace Garnet.test
             // Retry with adequate buffer — should complete successfully
             var buffer = CreateBuffer();
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             while (!serializer.IsComplete)
             {
@@ -598,7 +598,7 @@ namespace Garnet.test
             // Continue with adequate buffer — should round-trip
             var buffer = CreateBuffer();
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             // Feed the first partial chunk
             ClassicAssert.IsTrue(deserializer.ProcessChunk(smallBuf.AsSpan(0, written).ToArray()));
@@ -650,7 +650,7 @@ namespace Garnet.test
 
             // Round-trip through deserializer
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsTrue(deserializer.ProcessChunk(buf.AsSpan(0, written).ToArray()));
             ClassicAssert.IsFalse(deserializer.IsComplete);
@@ -697,7 +697,7 @@ namespace Garnet.test
 
             // Round-trip
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             var allPayload = new byte[len1 + len2];
             buffer.AsSpan(0, len1).CopyTo(allPayload); // reuse buffer for chunk 2, so must reconstruct
@@ -705,7 +705,7 @@ namespace Garnet.test
             // Re-run to get clean data
             fs.Seek(0, SeekOrigin.Begin);
             var serializer2 = new RangeIndexChunkedSerializer(key, stub, fileSize);
-            using var deserializer2 = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer2 = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             while (!serializer2.IsComplete)
             {
@@ -753,7 +753,7 @@ namespace Garnet.test
             var serializer = new RangeIndexChunkedSerializer(key, stub, fileData.Length);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             while (!serializer.IsComplete)
             {
@@ -879,7 +879,7 @@ namespace Garnet.test
 
             // Round-trip through writer
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsTrue(deserializer.ProcessChunk(buffer.AsSpan(0, len).ToArray()));
             ClassicAssert.IsTrue(deserializer.IsComplete);
@@ -925,7 +925,7 @@ namespace Garnet.test
             // Continue with adequate buffer — should complete and round-trip
             var buffer = CreateBuffer();
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             ClassicAssert.IsTrue(deserializer.ProcessChunk(exactBuf.AsSpan(0, written).ToArray()));
 
@@ -960,7 +960,7 @@ namespace Garnet.test
             var serializer = new RangeIndexChunkedSerializer(key, stub, fileData.Length);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
-            using var deserializer = new RangeIndexChunkedDeserializer(manager);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
             // Buffer must fit the trailer (largest atomic element):
             // sizeof(ulong) + sizeof(int) + stub.Length

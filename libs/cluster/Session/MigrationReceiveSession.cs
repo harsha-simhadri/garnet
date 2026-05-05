@@ -43,7 +43,7 @@ namespace Garnet.cluster
 
             if (!isReceiving)
             {
-                currentDeserializer = new RangeIndexChunkedDeserializer(rangeIndexManager);
+                currentDeserializer = new RangeIndexChunkedDeserializer(rangeIndexManager.DeriveTempMigrationPath());
                 isReceiving = true;
             }
 

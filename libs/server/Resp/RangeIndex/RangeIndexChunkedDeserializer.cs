@@ -49,7 +49,7 @@ namespace Garnet.server
         // See ReceiveCheckpointHandler.WriteInto for the write-side pattern.
         private FileStream stream;
         private readonly string tempPath;
-        private readonly RangeIndexManager manager;
+        private readonly ILogger logger;
         private readonly XxHash64 hasher;
         private long fileBytesRemaining;
         private byte[] finalizerStub;
@@ -72,12 +72,12 @@ namespace Garnet.server
         /// <summary>The temporary file path where file data was written.</summary>
         public string TempPath => tempPath;
 
-        public RangeIndexChunkedDeserializer(RangeIndexManager manager)
+        public RangeIndexChunkedDeserializer(string tempPath, ILogger logger = null)
         {
-            this.manager = manager;
+            this.tempPath = tempPath;
+            this.logger = logger;
             hasher = new XxHash64();
             state = State.WaitingForKeyHeader;
-            tempPath = manager.DeriveTempMigrationPath();
         }
 
         /// <summary>Process an incoming record payload.</summary>
@@ -139,7 +139,7 @@ namespace Garnet.server
 
                     if (data.Length < sizeof(long))
                     {
-                        manager.Logger?.LogError("RangeIndexChunkedDeserializer: split file count header ({Size} bytes)", data.Length);
+                        logger?.LogError("RangeIndexChunkedDeserializer: split file count header ({Size} bytes)", data.Length);
                         state = State.Error;
                         return false;
                     }
@@ -183,7 +183,7 @@ namespace Garnet.server
             // [8-byte xxHash64][4-byte stubLen][stub]
             if (data.Length < sizeof(ulong) + sizeof(int))
             {
-                manager.Logger?.LogError("RangeIndexChunkedDeserializer: trailer too small ({Size} bytes)", data.Length);
+                logger?.LogError("RangeIndexChunkedDeserializer: trailer too small ({Size} bytes)", data.Length);
                 state = State.Error;
                 return false;
             }
@@ -194,7 +194,7 @@ namespace Garnet.server
             data = data[sizeof(int)..];
             if (stubLen != RangeIndexManager.IndexSizeBytes)
             {
-                manager.Logger?.LogError("RangeIndexChunkedDeserializer: invalid stub size {StubLen}, expected {Expected}", stubLen, RangeIndexManager.IndexSizeBytes);
+                logger?.LogError("RangeIndexChunkedDeserializer: invalid stub size {StubLen}, expected {Expected}", stubLen, RangeIndexManager.IndexSizeBytes);
                 state = State.Error;
                 return false;
             }
@@ -207,7 +207,7 @@ namespace Garnet.server
 
             if (receivedHash != computedHash)
             {
-                manager.Logger?.LogError("RangeIndexChunkedDeserializer: checksum mismatch (received {Received:X16}, computed {Computed:X16})", receivedHash, computedHash);
+                logger?.LogError("RangeIndexChunkedDeserializer: checksum mismatch (received {Received:X16}, computed {Computed:X16})", receivedHash, computedHash);
                 state = State.Error;
                 return false;
             }

@@ -56,9 +56,6 @@ namespace Garnet.server
 
         private readonly ILogger logger;
 
-        /// <summary>Logger for migration diagnostics.</summary>
-        internal ILogger Logger => logger;
-
         /// <summary>
         /// Base directory for deterministic BfTree data file paths.
         /// </summary>
