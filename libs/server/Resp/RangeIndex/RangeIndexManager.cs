@@ -38,10 +38,10 @@ namespace Garnet.server
         /// Stored in <c>RecordDataHeader.RecordType</c> to distinguish RI stubs
         /// from normal strings (0) and VectorSet stubs.
         /// </summary>
-        public const byte RangeIndexRecordType = 2;
+        internal const byte RangeIndexRecordType = 2;
 
         /// <summary>Size of the RangeIndex stub in bytes.</summary>
-        public const int IndexSizeBytes = RangeIndexStub.Size;
+        internal const int IndexSizeBytes = RangeIndexStub.Size;
 
         /// <summary>Whether range index commands are enabled.</summary>
         public bool IsEnabled { get; }
