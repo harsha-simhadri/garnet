@@ -76,7 +76,7 @@ namespace Garnet.test
                     fileData = fileBuffer.AsSpan(0, bytesRead);
                 }
 
-                var written = serializer.MoveNext(destination, fileData, out _);
+                var written = serializer.MoveNext(destination, ref fileData);
                 if (written == 0)
                     break;
 
@@ -499,7 +499,8 @@ namespace Garnet.test
             while (!serializer.IsComplete)
                 SerializerMoveNext(serializer, buffer, fs);
 
-            Assert.Throws<InvalidOperationException>(() => serializer.MoveNext(buffer, default, out _));
+            ReadOnlySpan<byte> empty = default;
+            Assert.Throws<InvalidOperationException>(() => serializer.MoveNext(buffer, ref empty));
         }
 
         /// <summary>

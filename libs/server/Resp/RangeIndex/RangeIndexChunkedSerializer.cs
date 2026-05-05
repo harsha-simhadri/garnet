@@ -61,16 +61,14 @@ namespace Garnet.server
         /// Advance to the next chunk. Fills <paramref name="destination"/> with as much payload as fits.
         /// When <see cref="NeedsFileData"/> is true, the caller must supply file data via <paramref name="fileData"/>;
         /// otherwise pass <see cref="ReadOnlySpan{T}.Empty"/>.
+        /// The <paramref name="fileData"/> span is sliced forward to reflect consumed bytes.
         /// Returns the number of bytes written to <paramref name="destination"/>.
         /// </summary>
         /// <param name="destination">Output buffer to write framed data into.</param>
-        /// <param name="fileData">File data bytes supplied by the caller (only consumed during the FileData phase).</param>
-        /// <param name="fileBytesConsumed">Number of bytes consumed from <paramref name="fileData"/>.</param>
+        /// <param name="fileData">File data bytes supplied by the caller. Sliced forward as bytes are consumed.</param>
         /// <returns>Number of bytes written to <paramref name="destination"/>.</returns>
-        public int MoveNext(Span<byte> destination, ReadOnlySpan<byte> fileData, out int fileBytesConsumed)
+        public int MoveNext(Span<byte> destination, ref ReadOnlySpan<byte> fileData)
         {
-            fileBytesConsumed = 0;
-
             if (phase == Phase.Done)
                 throw new InvalidOperationException("Serializer has already completed");
 
@@ -130,7 +128,7 @@ namespace Garnet.server
                     hasher.Append(destination[..toCopy]);
                     destination = destination[toCopy..];
                     fileBytesEmitted += toCopy;
-                    fileBytesConsumed = toCopy;
+                    fileData = fileData[toCopy..];
                 }
 
                 if (fileBytesEmitted >= totalFileBytes)

@@ -66,10 +66,11 @@ namespace Garnet.server
                 }
 
                 var fileData = fileBufferAvailable > 0
-                    ? fileBuffer.AsSpan(fileBufferOffset, fileBufferAvailable)
+                    ? (ReadOnlySpan<byte>)fileBuffer.AsSpan(fileBufferOffset, fileBufferAvailable)
                     : ReadOnlySpan<byte>.Empty;
 
-                var written = serializer.MoveNext(destination.Span, fileData, out var consumed);
+                var written = serializer.MoveNext(destination.Span, ref fileData);
+                var consumed = fileBufferAvailable - fileData.Length;
                 fileBufferOffset += consumed;
                 fileBufferAvailable -= consumed;
 
