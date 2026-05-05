@@ -114,6 +114,20 @@ namespace Garnet.cluster
                         return false;
                     }
 
+                    // Handle migration of discovered RangeIndex keys with sketch protection.
+                    // All RI keys are added to the sketch in one batch, then a single epoch
+                    // barrier per phase gates concurrent operations.
+                    var rangeIndexKeys = migrateOperation.SelectMany(static mo => mo.RangeIndexes).GroupBy(static g => g.Key, ByteArrayComparer.Instance).ToDictionary(static g => g.Key, g => g.First().Value, ByteArrayComparer.Instance);
+
+                    if (rangeIndexKeys.Count > 0)
+                    {
+                        if (!await MigrateRangeIndexKeysAsync(migrateOperation[0], rangeIndexKeys).ConfigureAwait(false))
+                            return false;
+                    }
+
+                    // TODO: Vector Set index keys are excluded from the sketch during scan (MigrateScanFunctions.cs),
+                    // so concurrent writes are not blocked during transmit and reads are not blocked during delete.
+                    // This should be fixed with the same sketch-protected batch pattern used for RangeIndex keys above.
                     // Handle migration of discovered Vector Set keys now that they're namespaces have been moved
                     var vectorSets = migrateOperation.SelectMany(static mo => mo.VectorSets).GroupBy(static g => g.Key, ByteArrayComparer.Instance).ToDictionary(static g => g.Key, g => g.First().Value, ByteArrayComparer.Instance);
 

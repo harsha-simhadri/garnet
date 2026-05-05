@@ -52,6 +52,7 @@ namespace Garnet.cluster
 
         private StringBasicContext stringBasicContext;
         private VectorBasicContext vectorBasicContext;
+        private readonly RangeIndexMigrationReceiveState rangeIndexMigrationState;
 
         public ClusterSession(ClusterProvider clusterProvider, TransactionManager txnManager, IGarnetAuthenticator authenticator, UserHandle userHandle, GarnetSessionMetrics sessionMetrics, BasicGarnetApi basicGarnetApi, StringBasicContext stringBasicContext, VectorBasicContext vectorBasicContext, INetworkSender networkSender, ILogger logger = null)
         {
@@ -65,6 +66,8 @@ namespace Garnet.cluster
             this.vectorBasicContext = vectorBasicContext;
             this.networkSender = networkSender;
             this.logger = logger;
+            var riManager = clusterProvider.storeWrapper.DefaultDatabase.RangeIndexManager;
+            rangeIndexMigrationState = riManager != null ? new RangeIndexMigrationReceiveState(riManager) : null;
         }
 
         public unsafe void ProcessClusterCommands(RespCommand command, VectorManager vectorManager, ref SessionParseState parseState, ref byte* dcurr, ref byte* dend)
@@ -197,6 +200,8 @@ namespace Garnet.cluster
 
         public void Dispose()
         {
+            rangeIndexMigrationState?.Dispose();
+
             // Call dispose on ref of this session if this session is a replication task
             if (IsReplicating)
                 replicaReplayDriverStore?.Dispose();

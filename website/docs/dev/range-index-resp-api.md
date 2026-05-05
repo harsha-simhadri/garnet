@@ -2499,115 +2499,171 @@ and restores from the snapshot files at the expected paths.
 
 ### E. Key Migration (Cluster Slot Migration)
 
-> **Reference:** `libs/cluster/Server/Migration/MigrateSessionKeys.cs` —
-> migrates individual keys during cluster slot migration via `MigrateKeysFromStore()`.
-> Key scanning: `MigrateScanFunctions.cs` — iterates store records for slot matching.
-> Receiver: `libs/cluster/Session/RespClusterMigrateCommands.cs`.
-> Currently, migration handles only standard string and object records. RangeIndex
-> keys require special 2-phase migration since BfTree data lives outside Tsavorite.
+> **Reference files:**
+> - `libs/cluster/Server/Migration/MigrateSession.RangeIndex.cs` — `TransmitRangeIndexAsync` and `MigrateRangeIndexKeysAsync`
+> - `libs/cluster/Server/Migration/MigrateScanFunctions.cs` — scan-time RI key detection
+> - `libs/cluster/Server/Migration/MigrateSessionSlots.cs` — SLOTS path orchestration
+> - `libs/cluster/Server/Migration/MigrateSessionKeys.cs` — KEYS path orchestration
+> - `libs/server/Resp/RangeIndex/RangeIndexChunkedSerializer.cs` — pure state-machine serializer (no I/O)
+> - `libs/server/Resp/RangeIndex/RangeIndexMigrationReader.cs` — async wrapper that reads file data
+> - `libs/server/Resp/RangeIndex/RangeIndexChunkedDeserializer.cs` — stateful deserializer with file I/O
+> - `libs/server/Resp/RangeIndex/RangeIndexManager.Migration.cs` — snapshot + factory methods
+> - `libs/cluster/Session/MigrationReceiveSession.cs` — receive-side state machine
+> - `libs/cluster/Session/RespClusterMigrateCommands.cs` — destination record dispatcher
 
-**Problem:** During slot migration, individual keys are transferred to the target node.
-For a RangeIndex key, we can't just send the 51-byte stub — we must also send the
-entire BfTree data (all entries in the index). The target node must recreate the BfTree
-from this data.
+**Problem.** During slot migration, a stub-only transfer is insufficient: the 51-byte stub
+points to a process-local native `BfTree` whose on-disk data file lives outside Tsavorite
+(`{dataDir}/rangeindex/{key_hash}/data.bftree`). The target node has no access to that
+file. We must ship the entire tree-data file alongside the stub, and the target must
+rebuild the native `BfTree` from it before publishing a usable stub into its main store.
 
-**Solution: 2-Phase Migration**
+#### Architecture
 
-#### Phase 1: Serialize BfTree data
+The serializer is a pure state machine that frames key, file data, and stub bytes into a
+chunked stream. It performs no I/O — file data is supplied by the caller via a parameter.
+An async wrapper (`RangeIndexMigrationReader`) reads the snapshot file asynchronously and
+feeds bytes to the serializer. The deserializer handles file writes internally (sync I/O)
+and is used directly on the receive side.
 
-When the migration scanner encounters a RangeIndex record (identified by `RecordType`):
+```
+Source side (async):
+  SnapshotRangeIndexAndCreateReader()
+    ├→ SnapshotForMigration() — exclusive lock, snapshot to temp file
+    ├→ new RangeIndexChunkedSerializer(key, stub, fileSize) — pure state machine
+    └→ new RangeIndexMigrationReader(serializer, fileStream, chunkSize) — async I/O wrapper
 
-```csharp
-// In MigrateScanFunctions.cs (add RangeIndex detection):
-if (srcLogRecord.RecordType == RangeIndexManager.RangeIndexRecordType)
-{
-    mss.EncounteredRangeIndex(ref key, ref value);
-    return; // Don't transmit the stub yet — Phase 2
-}
+  TransmitRangeIndexAsync loop:
+    reader.ReadNextChunkAsync(buffer)
+      ├→ fileStream.ReadAsync() — async file read
+      └→ serializer.MoveNext(dest, fileData, out consumed) — sync framing
+    WriteOrSendRecordSpanAsync() — send over network
+
+Destination side (sync):
+  RangeIndexMigrationReceiveState.ProcessRecord()
+    └→ RangeIndexChunkedDeserializer.ProcessChunk(data) — sync, writes to temp file
+    └→ RangeIndexChunkedDeserializer.Publish() — move file, recover BfTree, RMW stub
 ```
 
-```csharp
-// In MigrateSessionKeys.cs (new method):
-internal void EncounteredRangeIndex(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
-{
-    // Save key + value for Phase 2
-    rangeIndexKeysToMigrate.Add((key.ToByteArray(), value.ToByteArray()));
-}
+#### Wire format
+
+One `MigrationRecordSpanType` value is used:
+
+| Tag | Name | Description |
+|---|---|---|
+| `4` | `SerializedRangeIndexStream` | Chunked stream. The receiver uses a state machine to track the in-progress stream. |
+
+The stream format across one or more chunks:
+
+```
+[4-byte keyLen][key bytes][8-byte fileSize][file bytes][8-byte xxHash64][4-byte stubLen][stub]
 ```
 
-#### Phase 2: Transmit BfTree snapshot + stub
+- Key bytes and file bytes may span multiple chunks.
+- All other elements (keyLen, fileSize, hash, stubLen, stub) must fit entirely within a single chunk.
+- The xxHash64 checksum covers all file bytes and is validated on the destination.
 
-```csharp
-// In MigrateSessionKeys.cs, TransmitRangeIndexKeys() (new method):
-internal bool TransmitRangeIndexKeys()
-{
-    foreach (var (keyBytes, stubBytes) in rangeIndexKeysToMigrate)
-    {
-        // 1. Read stub to get TreePtr
-        RangeIndexManager.ReadIndex(stubBytes, out var treePtr, out var cacheSize,
-            out var minRecordSize, out var maxRecordSize,
-            out var maxKeyLen, out var leafPageSize,
-            out var storageBackend, ...);
+**Max chunk size.** Configurable via `RangeIndexManager.DefaultMigrationChunkSize` (default
+`256 * 1024`). The serializer's `MoveNext` writes at most `destination.Length` bytes per call.
 
-        // 2. Snapshot BfTree to a temporary file
-        var tempSnapshotPath = Path.GetTempFileName();
-        rangeIndexManager.SnapshotToPath(treePtr, tempSnapshotPath);
+#### Source side — SLOTS path
 
-        // 3. Read snapshot file bytes
-        var snapshotBytes = File.ReadAllBytes(tempSnapshotPath);
+1. **Scan detection.** `MigrateScanFunctions.Reader` classifies each record by
+   `logRecord.RecordType`. When it encounters `RangeIndexRecordType == 2`, it calls
+   `mo.EncounteredRangeIndex(key, stubBytes)` to capture the key + stub bytes on the
+   `MigrateOperation`. The key is **not** added to the scan sketch — it is handled
+   out-of-band after the scan completes.
 
-        // 4. Send to target: [stub (51 bytes)] + [snapshot_length (4 bytes)]
-        //                   + [snapshot_bytes (N bytes)]
-        var payload = new byte[stubBytes.Length + 4 + snapshotBytes.Length];
-        Buffer.BlockCopy(stubBytes, 0, payload, 0, stubBytes.Length);
-        BitConverter.TryWriteBytes(payload.AsSpan(stubBytes.Length), snapshotBytes.Length);
-        Buffer.BlockCopy(snapshotBytes, 0, payload, stubBytes.Length + 4,
-            snapshotBytes.Length);
+2. **Sketch-protected batch migration.** After all parallel scan tasks complete,
+   `MigrateRangeIndexKeysAsync` runs a single sketch cycle for all discovered RI keys:
 
-        // 5. Transmit as a special store type "RISTORE"
-        gcs.TryWriteRangeIndexMigration(keyBytes, payload);
+   ```
+   a. Clear sketch, set INITIALIZING.
+   b. Add ALL RI keys to sketch via TryHashAndStore().
+   c. Set TRANSMITTING + WaitForConfigPropagationAsync()
+      — writes to RI keys are now blocked by the sketch gate.
+   d. For each RI key: TransmitRangeIndexAsync(mo, key, stubBytes)
+      — snapshot under exclusive lock, stream chunks, flush + ACK.
+   e. Set DELETING + WaitForConfigPropagationAsync()
+      — reads AND writes to RI keys are now blocked.
+   f. For each RI key: mo.DeleteRangeIndex(key)
+      — deletes local key (unless COPY option set).
+   g. finally: sketch.Clear()
+      — unblocks client operations; deleted keys get ASK redirect.
+   ```
 
-        // 6. Cleanup temp file
-        File.Delete(tempSnapshotPath);
+   The `try/finally` ensures the sketch is always cleared even on failure, preventing
+   client operations from spinning indefinitely.
 
-        // 7. Delete local key (if not COPY)
-        if (!isCopy) DeleteLocalKey(keyBytes);
-    }
-    return true;
-}
-```
+3. **Snapshot details.** `SnapshotForMigration` (in `RangeIndexManager.Migration.cs`):
+   - Acquires the per-key exclusive lock.
+   - Re-reads the stub from the main store (`RIGET`) under the lock to get a fresh `TreeHandle`.
+   - If the tree is live (`TreeHandle ≠ 0`, in `liveIndexes`): snapshots to
+     `{dataDir}/rangeindex/.migration-tmp/{guid}.bftree`.
+   - If the tree was evicted: copies `flush.bftree` or `snapshot.{token}.bftree` to the
+     same temp directory.
+   - Releases the exclusive lock.
 
-#### Receiver side
+   The temp file has a unique GUID name, protecting it from concurrent `OnFlush` overwrites,
+   checkpoint operations, and other migrations.
 
-```csharp
-// In RespClusterMigrateCommands.cs, add case for RISTORE:
-case "RISTORE":
-    // 1. Parse payload: stub + snapshot bytes
-    var stub = payload.AsSpan(0, RangeIndexManager.IndexSizeBytes);
-    var snapshotLen = BitConverter.ToInt32(
-        payload.AsSpan(RangeIndexManager.IndexSizeBytes));
-    var snapshotBytes = payload.AsSpan(
-        RangeIndexManager.IndexSizeBytes + 4, snapshotLen);
+4. **Serializer architecture.** `RangeIndexChunkedSerializer` is a pure state machine with
+   phases: `KeyHeader → KeyData → FileHeader → FileData → Trailer → Done`. It takes file
+   data as input via `MoveNext(dest, fileData, out consumed)` rather than reading files
+   itself. Properties `NeedsFileData` and `FileDataRemaining` tell the caller when to supply
+   file bytes. The `RangeIndexMigrationReader` wrapper handles async file reads and loops
+   to handle phase transitions within a single call.
 
-    // 2. Write snapshot to local file
-    var localSnapshotPath = DeriveSnapshotPath(key);
-    File.WriteAllBytes(localSnapshotPath, snapshotBytes.ToArray());
+#### Source side — KEYS path
 
-    // 3. Restore BfTree from snapshot
-    RangeIndexManager.ReadIndex(stub, out _, out var cacheSize, ...);
-    var newTreePtr = rangeIndexManager.RestoreFromSnapshot(
-        localSnapshotPath, cacheSize, minRecordSize, maxRecordSize,
-        maxKeyLen, leafPageSize);
+1. **Upfront discovery.** `RangeIndexManager.GetRangeIndexKeysForMigration` reads each key
+   via `RIGET` through the string context. RI keys return OK + stub bytes.
 
-    // 4. Build new stub with updated TreePtr + ProcessInstanceId
-    var newStubBytes = new byte[RangeIndexManager.IndexSizeBytes];
-    stub.CopyTo(newStubBytes);
-    rangeIndexManager.UpdateStubPointer(newStubBytes, newTreePtr);
+2. **Regular key transmission.** `TransmitKeysAsync` skips RI keys (they appear in the
+   `rangeIndexKeysToIgnore` dictionary).
 
-    // 5. Insert into local main store with RangeIndex RecordType
-    InsertRangeIndexKey(keyBytes, newStubBytes);
-    break;
-```
+3. **RI key transmission.** Each RI key is transmitted via `TransmitRangeIndexAsync`.
+   After successful transmission, the key is marked in the sketch (`Item2 = true`) so
+   `DeleteKeysAsync()` deletes it in the proper `DELETING` sketch status phase.
+
+   In the KEYS path, RI keys are already in the sketch (added by the caller during key
+   enumeration), so the `TRANSMITTING` status gate already blocks concurrent writes.
+
+#### Destination side — reassembly + finalization
+
+`RespClusterMigrateCommands.NetworkClusterMigrate` dispatches `SerializedRangeIndexStream`
+records to `RangeIndexMigrationReceiveState`, which enforces protocol ordering: while
+receiving a stream, only `SerializedRangeIndexStream` records are accepted.
+
+`RangeIndexChunkedDeserializer` is a state machine that:
+1. Parses the key length header and accumulates key bytes.
+2. Parses the file size header.
+3. Writes file bytes to a temp file (`{dataDir}/rangeindex/.migration-tmp/{guid}.bftree`),
+   updating an xxHash64 incrementally.
+4. Parses the trailer: validates checksum, extracts stub.
+
+On completion, `Publish()`:
+1. Moves the temp file to the working path (`{dataDir}/rangeindex/{key_hash}/data.bftree`).
+   If a data file already exists (e.g., from a previous migration of the same key), it is
+   deleted first — this enables round-trip migration (P0→P1→P0).
+2. Calls `BfTreeService.RecoverFromSnapshot()` to load the native tree.
+3. Rewrites the stub: `TreeHandle = bfTree.NativePtr`, clears `Flags` and `SerializationPhase`.
+4. Publishes via `RICREATE` RMW into the main store.
+5. Registers the tree via `RegisterIndex()`.
+
+On disposal (error or abort), the temp file is deleted.
+
+#### Failure modes
+
+- **Transmit failure.** `TransmitRangeIndexAsync` catches all exceptions and returns `false`.
+  The `try/finally` in `MigrateRangeIndexKeysAsync` ensures the sketch is cleared, unblocking
+  client operations. The migration session fails and `TryRecoverFromFailure` reverts slot state.
+- **Checksum mismatch.** The deserializer enters `Error` state and returns `false`. The
+  receive state resets and the migration fails.
+- **File already exists at working path.** The existing file is deleted before moving the
+  new one — this supports round-trip migration scenarios.
+- **Source crash mid-stream.** The partial temp file on the destination is cleaned up by
+  the deserializer's `Dispose`, or by `RangeIndexManager` startup cleanup which deletes
+  the `.migration-tmp` directory.
 
 ---
 
@@ -2636,32 +2692,6 @@ The core FFI functions for disk-backed tree persistence are implemented in
 trees (scan not supported). Future fix: use `StorageBackend::Memory` with
 `cache_only=false` instead, which supports scan and snapshot.
 
-**Future:** For key migration, additional buffer-based serialization functions may be
-needed to avoid temp files:
-
-```rust
-/// Serialize BfTree to a byte buffer (for migration without temp files).
-#[no_mangle]
-pub extern "C" fn bftree_serialize_to_buffer(
-    tree: *mut BfTree,
-    buffer: *mut u8, buffer_len: i32,
-) -> i64;  // bytes written, or -1 if buffer too small
-
-/// Get the serialized size of a BfTree snapshot (for pre-allocating buffer).
-#[no_mangle]
-pub extern "C" fn bftree_serialized_size(tree: *mut BfTree) -> i64;
-
-/// Restore from a byte buffer (received from migration).
-#[no_mangle]
-pub extern "C" fn bftree_deserialize_from_buffer(
-    buffer: *const u8, buffer_len: i32,
-    cb_size_byte: u64, cb_min_record_size: u32, cb_max_record_size: u32,
-    cb_max_key_len: u32, leaf_page_size: u32,
-) -> *mut BfTree;  // null on failure
-```
-
-These are not yet implemented and will be added when migration support is built.
-
 ---
 
 ### G. Updated File Inventory (Persistence-Related Additions)
@@ -2669,15 +2699,19 @@ These are not yet implemented and will be added when migration support is built.
 | # | File Path | Purpose |
 |---|---|---|
 | NEW | `libs/server/Resp/RangeIndex/RangeIndexManager.Persistence.cs` | `DisposeRecord` handler, `OnSnapshotRecord` handler, snapshot path derivation |
-| NEW | `libs/server/Resp/RangeIndex/RangeIndexManager.Migration.cs` | `HandleMigratedRangeIndexKey()`, migration serialization/deserialization |
+| NEW | `libs/server/Resp/RangeIndex/RangeIndexManager.Migration.cs` | Source: `SnapshotForMigration()`, `CleanupMigrationArtifacts()`. Destination: `HandleMigratedRangeIndexChunk()`, `HandleMigratedRangeIndexStub()`, `InboundRestoreState`, path helpers. `DefaultMigrationChunkSize` const. |
+| NEW | `libs/cluster/Server/Migration/MigrateSessionRangeIndex.cs` | Source-side driver `TransmitRangeIndex(MigrateOperation, keyBytes, stubBytes)` — snapshots, opens the data file, streams chunks via `TryWriteRecordSpan`, emits the final stub record. |
 | MOD | `libs/server/Databases/DatabaseManagerBase.cs` | *(no RangeIndex-specific changes needed — checkpoint handled via per-record callback)* |
 | MOD | `libs/server/Databases/SingleDatabaseManager.cs` | *(no RangeIndex-specific changes needed — recovery is lazy)* |
 | MOD | `libs/cluster/Server/Replication/CheckpointFileType.cs` | Add `RANGEINDEX_SNAPSHOT` enum value |
 | MOD | `libs/cluster/Server/Replication/PrimaryOps/ReplicaSyncSession.cs` | Send BfTree snapshot files during replica sync |
-| MOD | `libs/cluster/Session/RespClusterMigrateCommands.cs` | Handle `RISTORE` type during key migration |
-| MOD | `libs/cluster/Server/Migration/MigrateSessionKeys.cs` | Detect RangeIndex `RecordType`, serialize BfTree, 2-phase transmit |
-| MOD | `libs/cluster/Server/Migration/MigrateScanFunctions.cs` | Check `RecordType` during slot scan |
-| MOD | `libs/native/bftree-garnet/src/lib.rs` | *(future)* Add `bftree_serialize_to_buffer`, `bftree_deserialize_from_buffer` for migration |
+| MOD | `libs/cluster/Session/RespClusterMigrateCommands.cs` | Destination dispatcher: add `RangeIndexSnapshotChunk` and `RangeIndexStub` branches inside `NetworkClusterMigrate`. |
+| MOD | `libs/cluster/Server/Migration/MigrateOperation.cs` | Add `rangeIndexKeysToMigrate` dict, `RangeIndexes`, `EncounteredRangeIndex`, `DeleteRangeIndex`. Mirrors the Vector Set hooks. |
+| MOD | `libs/cluster/Server/Migration/MigrateSessionSlots.cs` | After the scan workers finish and the Vector Set drain, run a new inline loop over `mo.RangeIndexes` that calls `TransmitRangeIndex`. |
+| MOD | `libs/cluster/Server/Migration/MigrateSessionKeys.cs` | KEYS path: when the per-key probe sees `RangeIndexRecordType`, route through `TransmitRangeIndex` instead of the default `TryWriteRecordSpan(LogRecord)` branch. |
+| MOD | `libs/cluster/Server/Migration/MigrateScanFunctions.cs` | `Reader`: detect `RangeIndexRecordType` and call `mo.EncounteredRangeIndex(key, stubBytes)` instead of shipping the record verbatim. |
+| MOD | `libs/client/ClientSession/GarnetClientSessionIncremental.cs` | Add `MigrationRecordSpanType.RangeIndexSnapshotChunk = 4` and `RangeIndexStub = 5`. |
+| MOD | `libs/server/Resp/RangeIndex/RangeIndexManager.cs` | Make `RangeIndexRecordType` and migration entry points `public` — they are called from `Garnet.cluster`, which is a separate assembly without `InternalsVisibleTo`. |
 
 ---
 
