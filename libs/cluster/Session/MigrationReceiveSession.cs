@@ -63,7 +63,9 @@ namespace Garnet.cluster
                     return false;
                 }
 
-                if (!currentDeserializer.Publish(ref stringBasicContext))
+                if (!rangeIndexManager.PublishMigratedIndex(
+                    currentDeserializer.Key, currentDeserializer.Stub,
+                    currentDeserializer.TempPath, ref stringBasicContext))
                 {
                     Reset();
                     return false;

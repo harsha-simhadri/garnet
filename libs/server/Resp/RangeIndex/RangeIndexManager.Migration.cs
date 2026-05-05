@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Garnet.common;
 using Garnet.server.BfTreeInterop;
 using Microsoft.Extensions.Logging;
@@ -91,6 +93,76 @@ namespace Garnet.server
             var tmpDir = Path.Combine(dataDir ?? string.Empty, "rangeindex", ".migration-tmp");
             Directory.CreateDirectory(tmpDir);
             return Path.Combine(tmpDir, $"{Guid.NewGuid():N}.bftree");
+        }
+
+        /// <summary>
+        /// Publish a migrated RangeIndex key: move the temp file to the working path,
+        /// recover the native BfTree, and insert the stub into the store via RICREATE RMW.
+        /// </summary>
+        internal unsafe bool PublishMigratedIndex(ReadOnlySpan<byte> keyBytes, ReadOnlySpan<byte> stubBytes, string tempPath, ref StringBasicContext ctx)
+        {
+            try
+            {
+                var workingPath = DeriveWorkingPath(keyBytes);
+                Directory.CreateDirectory(Path.GetDirectoryName(workingPath)!);
+
+                // If a data file already exists (e.g., from a previous migration of the same key
+                // that was later deleted), remove it so the new snapshot can take its place.
+                if (File.Exists(workingPath))
+                    File.Delete(workingPath);
+
+                File.Move(tempPath, workingPath);
+
+                ref readonly var srcStub = ref ReadIndex(stubBytes);
+
+                var bfTree = BfTreeService.RecoverFromSnapshot(
+                    workingPath,
+                    (StorageBackendType)srcStub.StorageBackend,
+                    srcStub.CacheSize,
+                    srcStub.MinRecordSize,
+                    srcStub.MaxRecordSize,
+                    srcStub.MaxKeyLen,
+                    srcStub.LeafPageSize);
+
+                Span<byte> newStubBytes = stackalloc byte[IndexSizeBytes];
+                stubBytes.CopyTo(newStubBytes);
+                ref var newStub = ref Unsafe.As<byte, RangeIndexStub>(
+                    ref MemoryMarshal.GetReference(newStubBytes));
+                newStub.TreeHandle = bfTree.NativePtr;
+                newStub.Flags = 0;
+                newStub.SerializationPhase = 0;
+
+                var parseState = new SessionParseState();
+                fixed (byte* stubPtr = newStubBytes)
+                {
+                    var stubSlice = PinnedSpanByte.FromPinnedPointer(stubPtr, IndexSizeBytes);
+                    parseState.InitializeWithArgument(stubSlice);
+
+                    var input = new StringInput(RespCommand.RICREATE, ref parseState);
+                    var output = new StringOutput();
+                    var pinnedKey = PinnedSpanByte.FromPinnedSpan(keyBytes);
+                    var status = ctx.RMW((FixedSpanByteKey)pinnedKey, ref input, ref output);
+                    if (status.IsPending)
+                        StorageSession.CompletePendingForSession(ref status, ref output, ref ctx);
+
+                    if (status.Record.Created || status.Record.InPlaceUpdated || status.Record.CopyUpdated)
+                    {
+                        var keyHash = ctx.GetKeyHash((FixedSpanByteKey)pinnedKey);
+                        RegisterIndex(bfTree, keyHash, keyBytes);
+                    }
+                    else
+                    {
+                        bfTree.Dispose();
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                logger?.LogError(ex, "PublishMigratedIndex: failed to recover BfTree");
+                return false;
+            }
         }
 
         /// <summary>

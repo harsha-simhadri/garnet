@@ -5,12 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.IO.Hashing;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using Garnet.common;
-using Garnet.server.BfTreeInterop;
 using Microsoft.Extensions.Logging;
-using Tsavorite.core;
 
 namespace Garnet.server
 {
@@ -70,6 +65,12 @@ namespace Garnet.server
 
         /// <summary>The key bytes extracted from the header. Valid only after <see cref="IsComplete"/>.</summary>
         public ReadOnlySpan<byte> Key => finalizerKey;
+
+        /// <summary>The stub bytes extracted from the trailer. Valid only after <see cref="IsComplete"/>.</summary>
+        public ReadOnlySpan<byte> Stub => finalizerStub;
+
+        /// <summary>The temporary file path where file data was written.</summary>
+        public string TempPath => tempPath;
 
         public RangeIndexChunkedDeserializer(RangeIndexManager manager)
         {
@@ -213,83 +214,6 @@ namespace Garnet.server
 
             state = State.Complete;
             return true;
-        }
-
-        /// <summary>
-        /// Publish: rename temp file to key-hashed path, recover native tree,
-        /// publish stub via RICREATE RMW.
-        /// </summary>
-        public unsafe bool Publish(ref StringBasicContext ctx)
-        {
-            if (state != State.Complete)
-            {
-                manager.Logger?.LogError("RangeIndexChunkedDeserializer.Publish: cannot finalize in state {State}", state);
-                return false;
-            }
-
-            ReadOnlySpan<byte> keyBytes = finalizerKey;
-
-            try
-            {
-                var workingPath = manager.DeriveWorkingPath(keyBytes);
-                Directory.CreateDirectory(Path.GetDirectoryName(workingPath)!);
-
-                // If a data file already exists (e.g., from a previous migration of the same key
-                // that was later deleted), remove it so the new snapshot can take its place.
-                if (File.Exists(workingPath))
-                    File.Delete(workingPath);
-
-                File.Move(tempPath, workingPath);
-
-                ref readonly var srcStub = ref RangeIndexManager.ReadIndex(finalizerStub);
-
-                var bfTree = BfTreeService.RecoverFromSnapshot(
-                    workingPath,
-                    (StorageBackendType)srcStub.StorageBackend,
-                    srcStub.CacheSize,
-                    srcStub.MinRecordSize,
-                    srcStub.MaxRecordSize,
-                    srcStub.MaxKeyLen,
-                    srcStub.LeafPageSize);
-
-                Span<byte> newStubBytes = stackalloc byte[RangeIndexManager.IndexSizeBytes];
-                finalizerStub.CopyTo(newStubBytes);
-                ref var newStub = ref Unsafe.As<byte, RangeIndexManager.RangeIndexStub>(ref MemoryMarshal.GetReference(newStubBytes));
-                newStub.TreeHandle = bfTree.NativePtr;
-                newStub.Flags = 0;
-                newStub.SerializationPhase = 0;
-
-                var parseState = new SessionParseState();
-                fixed (byte* stubPtr = newStubBytes)
-                {
-                    var stubSlice = PinnedSpanByte.FromPinnedPointer(stubPtr, RangeIndexManager.IndexSizeBytes);
-                    parseState.InitializeWithArgument(stubSlice);
-
-                    var input = new StringInput(RespCommand.RICREATE, ref parseState);
-                    var output = new StringOutput();
-                    var pinnedKey = PinnedSpanByte.FromPinnedSpan(keyBytes);
-                    var status = ctx.RMW((FixedSpanByteKey)pinnedKey, ref input, ref output);
-                    if (status.IsPending)
-                        StorageSession.CompletePendingForSession(ref status, ref output, ref ctx);
-
-                    if (status.Record.Created || status.Record.InPlaceUpdated || status.Record.CopyUpdated)
-                    {
-                        var keyHash = ctx.GetKeyHash((FixedSpanByteKey)pinnedKey);
-                        manager.RegisterIndex(bfTree, keyHash, keyBytes);
-                    }
-                    else
-                    {
-                        bfTree.Dispose();
-                    }
-                }
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                manager.Logger?.LogError(ex, "RangeIndexChunkedDeserializer.Publish: failed to recover BfTree");
-                return false;
-            }
         }
 
         private void WriteFileBytes(ref ReadOnlySpan<byte> data)
