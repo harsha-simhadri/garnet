@@ -194,6 +194,61 @@ namespace Garnet.test.cluster
         }
 
         /// <summary>
+        /// Migrate an empty RangeIndex key (RI.CREATE with no RI.SET) to verify that
+        /// an empty BfTree snapshot can be transmitted and recovered.
+        /// </summary>
+        [Test]
+        [Category("CLUSTER")]
+        public void ClusterMigrateEmptyRangeIndex()
+        {
+            const int shards = 2;
+            context.CreateInstances(shards, enableRangeIndexPreview: true);
+            context.CreateConnection();
+
+            _ = context.clusterTestUtils.SimpleSetupCluster(logger: context.logger);
+
+            var primary0 = (IPEndPoint)context.clusterTestUtils.GetEndPoint(0);
+            var primary1 = (IPEndPoint)context.clusterTestUtils.GetEndPoint(1);
+            var primary0Id = context.clusterTestUtils.ClusterMyId(primary0);
+            var slots = context.clusterTestUtils.ClusterSlots(primary0);
+
+            var riKey = FindKeyOnNode(nameof(ClusterMigrateEmptyRangeIndex), primary0Id, slots);
+            var slot = context.clusterTestUtils.HashSlot(riKey);
+
+            // Create RI key with no data — empty tree
+            var createResult = (string)context.clusterTestUtils.Execute(
+                primary0, "RI.CREATE",
+                [riKey, "DISK", "CACHESIZE", "65536", "MINRECORD", "8"],
+                flags: CommandFlags.NoRedirect);
+            ClassicAssert.AreEqual("OK", createResult, "RI.CREATE should succeed");
+
+            // Migrate
+            context.clusterTestUtils.MigrateSlots(primary0, primary1, [slot]);
+            context.clusterTestUtils.WaitForMigrationCleanup(0);
+            context.clusterTestUtils.WaitForMigrationCleanup(1);
+
+            WaitForSlotOwnership(primary0, primary1, slot);
+
+            // Verify the empty RI key exists on target — RI.SET should work
+            var setResult = (string)context.clusterTestUtils.Execute(
+                primary1, "RI.SET", [riKey, "field_00", "value_00"],
+                flags: CommandFlags.NoRedirect);
+            ClassicAssert.AreEqual("OK", setResult, "RI.SET should succeed on migrated empty tree");
+
+            var getResult = (string)context.clusterTestUtils.Execute(
+                primary1, "RI.GET", [riKey, "field_00"],
+                flags: CommandFlags.NoRedirect);
+            ClassicAssert.AreEqual("value_00", getResult, "RI.GET should return correct value on target");
+
+            // Verify source returns MOVED
+            var movedResult = (string)context.clusterTestUtils.Execute(
+                primary0, "RI.GET", [riKey, "field_00"],
+                flags: CommandFlags.NoRedirect);
+            ClassicAssert.IsTrue(movedResult.StartsWith("Key has MOVED to "),
+                $"Expected MOVED from source, got: {movedResult}");
+        }
+
+        /// <summary>
         /// Single RI key with multiple fields, slot-based migration between 2 primaries.
         /// Verifies all fields survive and source returns MOVED.
         /// </summary>

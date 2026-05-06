@@ -234,6 +234,7 @@ namespace Garnet.server
 
             path = migrationPath;
             totalBytes = new FileInfo(migrationPath).Length;
+            logger?.LogInformation("SnapshotForMigration: snapshot file {Path}, size {Size} bytes", migrationPath, totalBytes);
             return true;
         }
     }
