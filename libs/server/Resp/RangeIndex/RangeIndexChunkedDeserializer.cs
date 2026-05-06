@@ -127,9 +127,6 @@ namespace Garnet.server
                         return true;
 
                     state = State.WaitingForFileHeader;
-                    if (data.Length == 0)
-                        return true;
-
                     goto case State.WaitingForFileHeader;
 
                 case State.WaitingForFileHeader:
