@@ -167,38 +167,22 @@ namespace Garnet.test
         }
 
         /// <summary>
-        /// Empty file (0 bytes) — should still produce a valid record with key + header + trailer.
+        /// Empty file (0 bytes) — deserializer rejects zero file size since BfTree
+        /// snapshots always have at least header/metadata bytes.
         /// </summary>
         [Test]
-        public void EmptyFileRoundTrip()
+        public void EmptyFileRejectedByDeserializer()
         {
-            var filePath = Path.Combine(testDir, "empty.bftree");
-            File.WriteAllBytes(filePath, []);
-
             var key = Encoding.UTF8.GetBytes("emptykey");
+            var fileData = Array.Empty<byte>();
             var stub = CreateStub();
-            var buffer = CreateBuffer();
-
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read);
-            var serializer = new RangeIndexChunkedSerializer(key, stub, 0);
-
-            var len = SerializerMoveNext(serializer, buffer, fs);
-            ClassicAssert.Greater(len, 0);
-            var payload = buffer.AsSpan(0, len).ToArray();
-            ClassicAssert.IsTrue(serializer.IsComplete);
-
-            // File count should be 0
-            var fileCountOffset = sizeof(int) + key.Length;
-            var fileSizeFromPayload = BinaryPrimitives.ReadInt64LittleEndian(payload.AsSpan(fileCountOffset));
-            ClassicAssert.AreEqual(0, fileSizeFromPayload);
+            var payload = BuildPayload(key, fileData, stub);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
             using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
-            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload));
-            ClassicAssert.IsTrue(deserializer.IsComplete);
-            ClassicAssert.IsFalse(deserializer.HasError);
-            ClassicAssert.AreEqual(key, deserializer.Key.ToArray());
+            ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
+            ClassicAssert.IsTrue(deserializer.HasError);
         }
 
         /// <summary>
@@ -1136,10 +1120,10 @@ namespace Garnet.test
         }
 
         /// <summary>
-        /// Zero-length file data — transitions directly from file header to WaitingForTrailer.
+        /// Zero-length file data is rejected — BfTree snapshots always have content.
         /// </summary>
         [Test]
-        public void ZeroFileDataGoesDirectlyToTrailer()
+        public void ZeroFileDataRejectedByDeserializer()
         {
             var key = Encoding.UTF8.GetBytes("k");
             var fileData = Array.Empty<byte>();
@@ -1149,11 +1133,8 @@ namespace Garnet.test
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
             using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
-            // Single chunk: everything (no file data bytes)
-            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload));
-            ClassicAssert.IsTrue(deserializer.IsComplete);
-            ClassicAssert.AreEqual(key, deserializer.Key.ToArray());
-            ClassicAssert.AreEqual(stub, deserializer.Stub.ToArray());
+            ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
+            ClassicAssert.IsTrue(deserializer.HasError);
         }
 
         /// <summary>

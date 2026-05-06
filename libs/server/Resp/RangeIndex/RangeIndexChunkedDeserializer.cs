@@ -144,17 +144,14 @@ namespace Garnet.server
                     fileBytesRemaining = BinaryPrimitives.ReadInt64LittleEndian(data);
                     data = data[sizeof(long)..];
 
-                    if (fileBytesRemaining < 0)
+                    if (fileBytesRemaining <= 0)
                     {
                         state = State.Error;
                         return false;
                     }
 
                     state = State.ReceivingFileData;
-
-                    if (fileBytesRemaining > 0)
-                        stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
-
+                    stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
                     goto case State.ReceivingFileData;
 
                 case State.ReceivingFileData:
