@@ -1178,6 +1178,35 @@ namespace Garnet.test
             ClassicAssert.IsTrue(deserializer.HasError);
         }
 
+        /// <summary>
+        /// Key header arrives alone (no key bytes in same chunk) — deserializer should
+        /// accept and wait for key data in subsequent chunks.
+        /// </summary>
+        [Test]
+        public void KeyHeaderAloneInChunk()
+        {
+            var key = Encoding.UTF8.GetBytes("mykey");
+            var fileData = new byte[] { 0x01 };
+            var stub = CreateStub();
+            var payload = BuildPayload(key, fileData, stub);
+
+            var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
+
+            // Chunk 1: only the 4-byte key length header, no key bytes
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(0, sizeof(int))));
+            ClassicAssert.IsFalse(deserializer.IsComplete);
+
+            // Empty chunk — no progress, still waiting for key data
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(ReadOnlySpan<byte>.Empty));
+            ClassicAssert.IsFalse(deserializer.IsComplete);
+
+            // Chunk 3: rest of payload
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(sizeof(int))));
+            ClassicAssert.IsTrue(deserializer.IsComplete);
+            ClassicAssert.AreEqual(key, deserializer.Key.ToArray());
+        }
+
         #endregion
     }
 }
