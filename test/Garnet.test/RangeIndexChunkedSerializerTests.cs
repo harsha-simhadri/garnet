@@ -989,5 +989,209 @@ namespace Garnet.test
             ClassicAssert.IsFalse(deserializer.HasError);
             ClassicAssert.AreEqual(key, deserializer.Key.ToArray());
         }
+
+        #region Deserializer state machine corner cases
+
+        /// <summary>
+        /// Helper: build a valid serialized payload from raw bytes (no real BfTree needed).
+        /// </summary>
+        private static byte[] BuildPayload(byte[] key, byte[] fileData, byte[] stub)
+        {
+            var hasher = new XxHash64();
+            hasher.Append(fileData);
+            Span<byte> hashBytes = stackalloc byte[sizeof(ulong)];
+            hasher.GetHashAndReset(hashBytes);
+
+            var totalLen = sizeof(int) + key.Length + sizeof(long) + fileData.Length
+                         + sizeof(ulong) + sizeof(int) + stub.Length;
+            var payload = new byte[totalLen];
+            var offset = 0;
+
+            BinaryPrimitives.WriteInt32LittleEndian(payload, key.Length);
+            offset += sizeof(int);
+            key.CopyTo(payload.AsSpan(offset));
+            offset += key.Length;
+            BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(offset), fileData.Length);
+            offset += sizeof(long);
+            fileData.CopyTo(payload.AsSpan(offset));
+            offset += fileData.Length;
+            hashBytes.CopyTo(payload.AsSpan(offset));
+            offset += sizeof(ulong);
+            BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(offset), stub.Length);
+            offset += sizeof(int);
+            stub.CopyTo(payload.AsSpan(offset));
+
+            return payload;
+        }
+
+        /// <summary>
+        /// Chunk ends exactly when fileBytesRemaining hits zero — no trailer in that chunk.
+        /// Verifies file is flushed and closed, then trailer parsed from next chunk.
+        /// </summary>
+        [Test]
+        public void FileDataExactlyFillsChunk_TrailerInNextChunk()
+        {
+            var key = Encoding.UTF8.GetBytes("testkey");
+            var fileData = new byte[100];
+            new Random(42).NextBytes(fileData);
+            var stub = CreateStub();
+            var payload = BuildPayload(key, fileData, stub);
+
+            // Split: chunk 1 = key header + key + file header + all file data (no trailer)
+            var fileDataEnd = sizeof(int) + key.Length + sizeof(long) + fileData.Length;
+
+            var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
+
+            // Chunk 1: everything up to end of file data
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(0, fileDataEnd)));
+            ClassicAssert.IsFalse(deserializer.IsComplete);
+
+            // File should be flushed to disk
+            var tmpDir = Path.Combine(testDir, "rangeindex", ".migration-tmp");
+            var tmpFiles = Directory.GetFiles(tmpDir, "*.bftree");
+            ClassicAssert.AreEqual(1, tmpFiles.Length);
+            var writtenData = File.ReadAllBytes(tmpFiles[0]);
+            ClassicAssert.AreEqual(fileData.Length, writtenData.Length);
+            ClassicAssert.AreEqual(fileData, writtenData);
+
+            // Chunk 2: trailer only
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(fileDataEnd)));
+            ClassicAssert.IsTrue(deserializer.IsComplete);
+            ClassicAssert.IsFalse(deserializer.HasError);
+            ClassicAssert.AreEqual(key, deserializer.Key.ToArray());
+            ClassicAssert.AreEqual(stub, deserializer.Stub.ToArray());
+        }
+
+        /// <summary>
+        /// File data arrives one byte at a time — each chunk has exactly one file byte.
+        /// </summary>
+        [Test]
+        public void FileDataOneBytePerChunk()
+        {
+            var key = Encoding.UTF8.GetBytes("k");
+            var fileData = new byte[] { 0xAA, 0xBB, 0xCC, 0xDD };
+            var stub = CreateStub();
+            var payload = BuildPayload(key, fileData, stub);
+
+            var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
+
+            var headerEnd = sizeof(int) + key.Length + sizeof(long);
+
+            // Chunk 1: key header + key + file header
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(0, headerEnd)));
+
+            // Chunks 2-5: one file byte each
+            for (var i = 0; i < fileData.Length; i++)
+            {
+                ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(headerEnd + i, 1)));
+                ClassicAssert.IsFalse(deserializer.IsComplete);
+            }
+
+            // Final chunk: trailer
+            var trailerStart = headerEnd + fileData.Length;
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(trailerStart)));
+            ClassicAssert.IsTrue(deserializer.IsComplete);
+            ClassicAssert.AreEqual(key, deserializer.Key.ToArray());
+        }
+
+        /// <summary>
+        /// Empty chunk (zero bytes) during WaitingForTrailer state — should be accepted gracefully.
+        /// </summary>
+        [Test]
+        public void EmptyChunkDuringWaitingForTrailer()
+        {
+            var key = Encoding.UTF8.GetBytes("k");
+            var fileData = new byte[] { 0x01, 0x02 };
+            var stub = CreateStub();
+            var payload = BuildPayload(key, fileData, stub);
+
+            var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
+
+            var fileDataEnd = sizeof(int) + key.Length + sizeof(long) + fileData.Length;
+
+            // Send everything up to end of file data
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(0, fileDataEnd)));
+            ClassicAssert.IsFalse(deserializer.IsComplete);
+
+            // Empty chunk — should be accepted, still waiting for trailer
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(ReadOnlySpan<byte>.Empty));
+            ClassicAssert.IsFalse(deserializer.IsComplete);
+
+            // Now send the trailer
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(fileDataEnd)));
+            ClassicAssert.IsTrue(deserializer.IsComplete);
+        }
+
+        /// <summary>
+        /// Key spans multiple chunks — first chunk has partial key, second has the rest + file + trailer.
+        /// </summary>
+        [Test]
+        public void KeySplitAcrossTwoChunks()
+        {
+            var key = Encoding.UTF8.GetBytes("longkeyname");
+            var fileData = new byte[] { 0xFF };
+            var stub = CreateStub();
+            var payload = BuildPayload(key, fileData, stub);
+
+            var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
+
+            // Chunk 1: key header (4 bytes) + first 3 bytes of key
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(0, sizeof(int) + 3)));
+            ClassicAssert.IsFalse(deserializer.IsComplete);
+
+            // Chunk 2: rest of key + file header + file data + trailer
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload.AsSpan(sizeof(int) + 3)));
+            ClassicAssert.IsTrue(deserializer.IsComplete);
+            ClassicAssert.AreEqual(key, deserializer.Key.ToArray());
+        }
+
+        /// <summary>
+        /// Zero-length file data — transitions directly from file header to WaitingForTrailer.
+        /// </summary>
+        [Test]
+        public void ZeroFileDataGoesDirectlyToTrailer()
+        {
+            var key = Encoding.UTF8.GetBytes("k");
+            var fileData = Array.Empty<byte>();
+            var stub = CreateStub();
+            var payload = BuildPayload(key, fileData, stub);
+
+            var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
+
+            // Single chunk: everything (no file data bytes)
+            ClassicAssert.IsTrue(deserializer.ProcessChunk(payload));
+            ClassicAssert.IsTrue(deserializer.IsComplete);
+            ClassicAssert.AreEqual(key, deserializer.Key.ToArray());
+            ClassicAssert.AreEqual(stub, deserializer.Stub.ToArray());
+        }
+
+        /// <summary>
+        /// Corrupted file data produces checksum mismatch in the trailer.
+        /// </summary>
+        [Test]
+        public void CorruptedFileDataFailsChecksumInTrailer()
+        {
+            var key = Encoding.UTF8.GetBytes("k");
+            var fileData = new byte[] { 0x01, 0x02, 0x03 };
+            var stub = CreateStub();
+            var payload = BuildPayload(key, fileData, stub);
+
+            // Corrupt a file data byte
+            var fileDataOffset = sizeof(int) + key.Length + sizeof(long);
+            payload[fileDataOffset] ^= 0xFF;
+
+            var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
+            using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
+
+            ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
+            ClassicAssert.IsTrue(deserializer.HasError);
+        }
+
+        #endregion
     }
 }
