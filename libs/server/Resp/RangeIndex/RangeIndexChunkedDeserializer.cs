@@ -96,6 +96,7 @@ namespace Garnet.server
                     if (data.Length == 0)
                         return true;
 
+                    // Protocol requires the key length header to fit entirely in one chunk
                     if (data.Length < sizeof(int))
                     {
                         state = State.Error;
@@ -138,6 +139,7 @@ namespace Garnet.server
                     if (data.Length == 0)
                         return true;
 
+                    // Protocol requires the file size header to fit entirely in one chunk
                     if (data.Length < sizeof(long))
                     {
                         logger?.LogError("RangeIndexChunkedDeserializer: split file count header ({Size} bytes)", data.Length);
