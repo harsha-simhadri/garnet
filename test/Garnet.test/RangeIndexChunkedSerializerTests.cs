@@ -735,35 +735,21 @@ namespace Garnet.test
         }
 
         /// <summary>
-        /// Zero-length key should serialize and round-trip correctly.
+        /// Zero-length key is rejected by the deserializer since keys must have non-zero length.
         /// </summary>
         [Test]
-        public void ZeroLengthKeyRoundTrip()
+        public void ZeroLengthKeyRejectedByDeserializer()
         {
-            var fileData = new byte[100];
-            new Random(88).NextBytes(fileData);
-            var filePath = Path.Combine(testDir, "emptykey.bftree");
-            File.WriteAllBytes(filePath, fileData);
-
             var key = Array.Empty<byte>();
+            var fileData = new byte[] { 0x01 };
             var stub = CreateStub();
-            var buffer = CreateBuffer();
-
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read);
-            var serializer = new RangeIndexChunkedSerializer(key, stub, fileData.Length);
+            var payload = BuildPayload(key, fileData, stub);
 
             var manager = new RangeIndexManager(enabled: true, dataDir: testDir);
             using var deserializer = new RangeIndexChunkedDeserializer(manager.DeriveTempMigrationPath());
 
-            while (!serializer.IsComplete)
-            {
-                var len = SerializerMoveNext(serializer, buffer, fs);
-                ClassicAssert.IsTrue(deserializer.ProcessChunk(buffer.AsSpan(0, len).ToArray()));
-            }
-
-            ClassicAssert.IsTrue(deserializer.IsComplete);
-            ClassicAssert.IsFalse(deserializer.HasError);
-            ClassicAssert.AreEqual(0, deserializer.Key.Length);
+            ClassicAssert.IsFalse(deserializer.ProcessChunk(payload));
+            ClassicAssert.IsTrue(deserializer.HasError);
         }
 
         /// <summary>

@@ -106,7 +106,7 @@ namespace Garnet.server
                     var keyLen = BinaryPrimitives.ReadInt32LittleEndian(data);
                     data = data[sizeof(int)..];
 
-                    if (keyLen < 0)
+                    if (keyLen <= 0)
                     {
                         state = State.Error;
                         return false;
