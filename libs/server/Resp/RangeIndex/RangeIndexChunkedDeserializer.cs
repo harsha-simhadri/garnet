@@ -165,10 +165,6 @@ namespace Garnet.server
                     {
                         CloseStream();
                         state = State.WaitingForTrailer;
-
-                        if (data.Length == 0)
-                            return true;
-
                         goto case State.WaitingForTrailer;
                     }
 
