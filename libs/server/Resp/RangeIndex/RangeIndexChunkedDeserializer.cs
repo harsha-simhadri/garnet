@@ -118,13 +118,10 @@ namespace Garnet.server
                     goto case State.ReceivingKeyData;
 
                 case State.ReceivingKeyData:
-                    if (keyBytesReceived < finalizerKey.Length)
-                    {
-                        var n = Math.Min(data.Length, finalizerKey.Length - keyBytesReceived);
-                        data[..n].CopyTo(finalizerKey.AsSpan(keyBytesReceived));
-                        keyBytesReceived += n;
-                        data = data[n..];
-                    }
+                    var n = Math.Min(data.Length, finalizerKey.Length - keyBytesReceived);
+                    data[..n].CopyTo(finalizerKey.AsSpan(keyBytesReceived));
+                    keyBytesReceived += n;
+                    data = data[n..];
 
                     if (keyBytesReceived < finalizerKey.Length)
                         return true;
